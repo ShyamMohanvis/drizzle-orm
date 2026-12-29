@@ -204,6 +204,44 @@ test('migrator: local migration is unapplied. Migrations timestamp is less than 
 	rmSync(migrationDir, { recursive: true });
 });
 
+test('migrator: multiple statements without statement-breakpoint are all applied', async () => {
+	// `DatabaseSync.prepare()` compiles only the first statement of a string, so a migration
+	// chunk without `--> statement-breakpoint` markers used to lose every statement after the
+	// first while still being recorded as applied.
+	const migrationDir = './migrations/node-sqlite-multi-statement';
+	if (existsSync(migrationDir)) rmSync(migrationDir, { recursive: true });
+	mkdirSync(`${migrationDir}/20260101000001_init`, { recursive: true });
+	writeFileSync(
+		`${migrationDir}/20260101000001_init/migration.sql`,
+		[
+			'CREATE TABLE multi_users (id integer PRIMARY KEY NOT NULL);',
+			'CREATE TABLE multi_orders (id integer PRIMARY KEY NOT NULL);',
+			'INSERT INTO multi_users (id) VALUES (1);',
+			'--> statement-breakpoint',
+			'-- comment-only chunk',
+			'',
+		].join('\n'),
+	);
+
+	const client = new DatabaseSync(':memory:');
+	try {
+		const db = drizzle({ client });
+		migrate(db, { migrationsFolder: migrationDir });
+
+		const tables = client
+			.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+			.all()
+			.map((row: any) => row.name);
+		expect(tables).toStrictEqual(['__drizzle_migrations', 'multi_orders', 'multi_users']);
+		expect((client.prepare('SELECT COUNT(*) AS n FROM multi_users').get() as any).n).toStrictEqual(1);
+		expect(client.prepare('SELECT name FROM __drizzle_migrations').all().map((row: any) => row.name))
+			.toStrictEqual(['20260101000001_init']);
+	} finally {
+		client.close();
+		rmSync(migrationDir, { recursive: true });
+	}
+});
+
 const skip = [
 	// Uses sync versions
 	'transaction rollback',
